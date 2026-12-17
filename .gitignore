@@ -1,0 +1,6 @@
+node_modules/
+*.osm.pbf
+*.geojsonseq
+/site/
+/work/
+.DS_Store
