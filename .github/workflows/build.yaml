@@ -1,0 +1,104 @@
+# Weekly build of the venue tiles, published to GitHub Pages from the gh-pages branch.
+# One job per state (Geofabrik extracts), 8 at a time, then one job that builds the site
+# and publishes it only if every state succeeded. If any state fails, last week's data stays
+# live; re-run the failed jobs from the Actions tab, or wait for next week.
+name: Build venue data
+
+on:
+  schedule:
+    - cron: '17 4 * * 0' # Sundays 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      states: ${{ steps.states.outputs.states }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: states
+        run: echo "states=$(jq -c . states.json)" >> "$GITHUB_OUTPUT"
+
+  state:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      # More than about 8 parallel downloads and Geofabrik starts refusing connections.
+      max-parallel: 8
+      matrix:
+        state: ${{ fromJSON(needs.plan.outputs.states) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Build ${{ matrix.state }}
+        run: scripts/build-state.sh "${{ matrix.state }}" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: state-${{ matrix.state }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
+  publish:
+    needs: state
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: state-*
+          path: ${{ runner.temp }}/states
+      - name: Build site
+        run: |
+          count=$(ls "$RUNNER_TEMP/states" | wc -l)
+          expected=$(jq length states.json)
+          [ "$count" = "$expected" ] || { echo "expected $expected states, got $count"; exit 1; }
+          stats=$(node scripts/cli.ts site "$RUNNER_TEMP/site" "$RUNNER_TEMP"/states/*)
+          node scripts/check-site.ts "$RUNNER_TEMP/site"
+          echo "$stats"
+          node -e '
+          const s = JSON.parse(process.argv[1]);
+          console.log(`## Built\n\n${s.states} states, ${s.venues} venues in ${s.tiles} tiles; ` +
+            `${(s.raw / 1048576).toFixed(1)} MB raw, ${(s.gz / 1048576).toFixed(1)} MB gzipped.`)' \
+            "$stats" >> "$GITHUB_STEP_SUMMARY"
+          cp site-README.md "$RUNNER_TEMP/site/README.md"
+          touch "$RUNNER_TEMP/site/.nojekyll"
+      - name: Publish to gh-pages
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/site"
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "Venue data built $(jq -r .built v1/manifest.json)"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" \
+            push -qf "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages

@@ -1,0 +1,15 @@
+{
+	"name": "pint-marten-data",
+	"private": true,
+	"type": "module",
+	"description": "Weekly pre-built OpenStreetMap venue tiles for Pint Marten",
+	"license": "ODbL-1.0",
+	"engines": {
+		"node": ">=22.18"
+	},
+	"scripts": {
+		"test": "node --test \"test/**/*.test.ts\"",
+		"check-rules": "node scripts/check-rules.ts",
+		"sync-rules": "node scripts/check-rules.ts --write"
+	}
+}
