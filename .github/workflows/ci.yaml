@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Venue rules match the app
+        run: npm run check-rules
+
+  # Builds one small state end to end and checks the published shape, without publishing.
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Build Delaware
+        run: scripts/build-state.sh delaware "$RUNNER_TEMP/states/delaware"
+      - name: Build site and check its shape
+        run: |
+          node scripts/cli.ts site "$RUNNER_TEMP/site" "$RUNNER_TEMP/states/delaware"
+          node scripts/check-site.ts "$RUNNER_TEMP/site"
+
+  # Report only: whether the fallback extracts listed in osmfr.json still exist.
+  fallback-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check openstreetmap.fr has the fallback files in osmfr.json
+        run: |
+          missing=0
+          for p in $(node -e 'console.log(Object.values(require("./osmfr.json")).join(" "))'); do
+            for f in "extracts/north-america/$p-latest.osm.pbf" "polygons/north-america/$p.poly"; do
+              # A one-byte ranged GET: some mirrors refuse HEAD.
+              if ! curl -sfL -r 0-0 -o /dev/null "https://download.openstreetmap.fr/$f"; then
+                echo "missing: $f"; missing=$((missing + 1))
+              fi
+            done
+          done
+          echo "openstreetmap.fr fallback files missing: $missing" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$missing" = 0 ]
