@@ -54,10 +54,12 @@ jobs:
           persist-credentials: false
       - name: Show openstreetmap.fr's North America layout
         run: |
-          for d in north-america north-america/us; do
-            echo "== https://download.openstreetmap.fr/extracts/$d/"
-            curl -sSL "https://download.openstreetmap.fr/extracts/$d/" \
-              | grep -o 'href="[^"?/][^"]*"' | sed 's/href=//; s/"//g' | head -80 || true
+          for d in extracts/north-america/us-midwest extracts/north-america/us-northeast \
+            extracts/north-america/us-south extracts/north-america/us-west polygons/north-america \
+            polygons/north-america/us-west; do
+            echo "== https://download.openstreetmap.fr/$d/"
+            curl -sSL "https://download.openstreetmap.fr/$d/" \
+              | grep -o 'href="[^"?/][^"]*"' | sed 's/href=//; s/"//g' | grep -v -e '\.md5$' -e 'state\.txt$' -e '[^t]\.osm\.pbf$' | head -120 || true
           done
       - name: Check openstreetmap.fr has every state
         run: |
