@@ -52,13 +52,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Show openstreetmap.fr's North America layout
+        run: |
+          for d in north-america north-america/us; do
+            echo "== https://download.openstreetmap.fr/extracts/$d/"
+            curl -sSL "https://download.openstreetmap.fr/extracts/$d/" \
+              | grep -o 'href="[^"?/][^"]*"' | sed 's/href=//; s/"//g' | head -80 || true
+          done
       - name: Check openstreetmap.fr has every state
         run: |
           missing=0
           for s in $(node -e 'console.log(require("./states.json").join(" "))'); do
             base="https://download.openstreetmap.fr/extracts/north-america/us/${s//-/_}"
             for f in "$base-latest.osm.pbf" "$base.poly"; do
-              if ! curl -sfIL -o /dev/null "$f"; then echo "missing: $f"; missing=$((missing + 1)); fi
+              # A one-byte ranged GET: some mirrors refuse HEAD.
+              if ! curl -sfL -r 0-0 -o /dev/null "$f"; then echo "missing: $f"; missing=$((missing + 1)); fi
             done
           done
           echo "missing files: $missing" | tee -a "$GITHUB_STEP_SUMMARY"
