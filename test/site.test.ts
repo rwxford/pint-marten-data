@@ -25,6 +25,35 @@ describe('poly', () => {
 		assert.ok(!inPoly(p, 36.5, -78.5), 'outside');
 	});
 
+	it('answers like a plain ray cast over every edge, for a large ragged boundary', () => {
+		const n = 150_000; // more points than Math.min(...array) can take
+		const lines = ['ragged', '1'];
+		for (let i = 0; i <= n; i++) {
+			const a = (2 * Math.PI * (i % n)) / n;
+			const r = 5 + 0.3 * Math.sin(37 * a) + 0.05 * Math.sin(911 * a);
+			lines.push(`${-100 + r * Math.cos(a)} ${38 + r * Math.sin(a)}`);
+		}
+		const p = parsePoly([...lines, 'END', 'END'].join('\n'));
+		const pts = p.rings[0].points;
+		const brute = (lat: number, lng: number) => {
+			let inside = false;
+			for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
+				const [xa, ya] = pts[a];
+				const [xb, yb] = pts[b];
+				if (ya > lat !== yb > lat && lng < ((xb - xa) * (lat - ya)) / (yb - ya) + xa)
+					inside = !inside;
+			}
+			return inside;
+		};
+		let seed = 1;
+		const rand = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+		for (let i = 0; i < 300; i++) {
+			const lat = 32 + rand() * 12;
+			const lng = -106 + rand() * 12;
+			assert.equal(inPoly(p, lat, lng), brute(lat, lng), `${lat},${lng}`);
+		}
+	});
+
 	it('rejects a file with no outer ring', () => {
 		assert.throws(() => parsePoly('x\nEND\n'));
 	});
@@ -46,6 +75,46 @@ describe('coverage', () => {
 		assert.equal(both.size, 20 * 20, 'the whole 1° tile');
 		assert.ok(!coveredCells([west]).has('700:-1571'));
 		assert.ok(both.has('700:-1571'));
+	});
+
+	it('does not cover a cell that a notch of the boundary cuts into between its corners', () => {
+		// A 1° square whose south edge has a narrow V notch reaching up into cell 701:-1573
+		// (35.05–35.10, -78.65 to -78.60) without touching any of its corners.
+		const text = [
+			'notch',
+			'1',
+			'-79.001 34.999',
+			'-78.626 34.999',
+			'-78.625 35.08',
+			'-78.624 34.999',
+			'-77.999 34.999',
+			'-77.999 36.001',
+			'-79.001 36.001',
+			'-79.001 34.999',
+			'END',
+			'END'
+		].join('\n');
+		const cells = coveredCells([parsePoly(text)]);
+		assert.ok(!cells.has('700:-1573'), 'the cell the notch enters from');
+		assert.ok(!cells.has('701:-1573'), 'the cell the notch reaches into');
+		assert.ok(cells.has('702:-1573'), 'the cell above the notch');
+		assert.ok(cells.has('701:-1574'), 'the cell beside it');
+	});
+
+	it('does not cover a cell with a hole inside it, even with all corners covered', () => {
+		// Hole well inside cell 710:-1570 (35.50–35.55, -78.50 to -78.45).
+		const p = parsePoly(rectPoly(34.999, -79.001, 36.001, -77.999, [35.52, -78.48, 35.53, -78.47]));
+		const cells = coveredCells([p]);
+		assert.ok(!cells.has('710:-1570'));
+		assert.ok(cells.has('710:-1571') && cells.has('711:-1570'));
+	});
+
+	it('still covers cells crossed by a border shared by two states that overlap a little', () => {
+		// Geofabrik's state boundaries overlap slightly along shared borders.
+		const west = parsePoly(rectPoly(34.999, -79.001, 36.001, -78.52));
+		const east = parsePoly(rectPoly(34.999, -78.53, 36.001, -77.999));
+		const cells = coveredCells([west, east]);
+		assert.equal(cells.size, 400);
 	});
 
 	it('encodes a tile\'s cover as "all" or a mask that decodes back', () => {

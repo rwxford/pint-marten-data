@@ -33,25 +33,71 @@ function parseCell(cell: string): [number, number] {
 	return [y, x];
 }
 
+/** How far either side of a boundary to probe, in degrees (about 1 cm). */
+const PROBE = 1e-7;
+/** Boundary segments are sampled at least this often inside a cell, in degrees. */
+const SAMPLE_STEP = CELL_DEGREES / 10;
+
+/** The part of segment a→b inside the box, as [t0, t1] along it, or null (Liang–Barsky). */
+function clipSegment(
+	ax: number,
+	ay: number,
+	bx: number,
+	by: number,
+	west: number,
+	south: number,
+	east: number,
+	north: number
+): [number, number] | null {
+	const dx = bx - ax;
+	const dy = by - ay;
+	let t0 = 0;
+	let t1 = 1;
+	const edges: [number, number][] = [
+		[-dx, ax - west],
+		[dx, east - ax],
+		[-dy, ay - south],
+		[dy, north - ay]
+	];
+	for (const [p, q] of edges) {
+		if (p === 0) {
+			if (q < 0) return null;
+			continue;
+		}
+		const r = q / p;
+		if (p < 0) {
+			if (r > t1) return null;
+			if (r > t0) t0 = r;
+		} else {
+			if (r < t0) return null;
+			if (r < t1) t1 = r;
+		}
+	}
+	return [t0, t1];
+}
+
 /**
- * Grid cells (as "y:x") lying wholly inside the union of the polygons: all four corners
- * inside. Cells crossing the edge of coverage are left out, so the app asks Overpass there
- * rather than wrongly showing "no venues". Longitudes beyond ±180° are ignored.
+ * Grid cells (as "y:x") lying wholly inside the union of the polygons. A cell qualifies when
+ * its four corners are inside, and no boundary passing through it has uncovered ground on
+ * either side within the cell: each boundary segment crossing the cell is sampled along its
+ * length, probing a hair's width to each side. That catches bays, notches and holes between
+ * the corners, while a border shared by two states (covered on both sides) is fine. Cells
+ * crossing the edge of coverage are left out, so the app asks Overpass there rather than
+ * wrongly showing "no venues". Longitudes beyond ±180° are ignored.
  */
 export function coveredCells(polys: Poly[]): Set<string> {
+	const inUnion = (lat: number, lng: number) =>
+		Math.abs(lng) <= 180 && polys.some((p) => inPoly(p, lat, lng));
 	const corner = new Map<string, boolean>();
-	const inside = (y: number, x: number): boolean => {
+	const cornerInside = (y: number, x: number): boolean => {
 		const key = `${y}:${x}`;
 		let v = corner.get(key);
-		if (v === undefined) {
-			const lat = y * CELL_DEGREES;
-			const lng = x * CELL_DEGREES;
-			v = Math.abs(lng) <= 180 && polys.some((p) => inPoly(p, lat, lng));
-			corner.set(key, v);
-		}
+		if (v === undefined) corner.set(key, (v = inUnion(y * CELL_DEGREES, x * CELL_DEGREES)));
 		return v;
 	};
-	const cells = new Set<string>();
+
+	// Cells with all four corners inside.
+	const candidates = new Set<string>();
 	for (const p of polys) {
 		const y0 = Math.floor(p.south / CELL_DEGREES);
 		const y1 = Math.ceil(p.north / CELL_DEGREES);
@@ -59,12 +105,67 @@ export function coveredCells(polys: Poly[]): Set<string> {
 		const x1 = Math.ceil(Math.min(p.east, 180) / CELL_DEGREES);
 		for (let y = y0; y < y1; y++) {
 			for (let x = x0; x < x1; x++) {
-				if (inside(y, x) && inside(y + 1, x) && inside(y, x + 1) && inside(y + 1, x + 1))
-					cells.add(`${y}:${x}`);
+				if (
+					cornerInside(y, x) &&
+					cornerInside(y + 1, x) &&
+					cornerInside(y, x + 1) &&
+					cornerInside(y + 1, x + 1)
+				)
+					candidates.add(`${y}:${x}`);
 			}
 		}
 	}
-	return cells;
+
+	// Drop candidates where a boundary passing through leaves part of the cell uncovered.
+	const gaps = new Set<string>();
+	for (const p of polys) {
+		for (const ring of p.rings) {
+			const pts = ring.points;
+			for (let i = 0; i + 1 < pts.length; i++) {
+				const [ax, ay] = pts[i];
+				const [bx, by] = pts[i + 1];
+				const len = Math.hypot(bx - ax, by - ay);
+				if (len === 0) continue;
+				const nx = -(by - ay) / len;
+				const ny = (bx - ax) / len;
+				const cy0 = Math.floor(Math.min(ay, by) / CELL_DEGREES);
+				const cy1 = Math.floor(Math.max(ay, by) / CELL_DEGREES);
+				const cx0 = Math.floor(Math.min(ax, bx) / CELL_DEGREES);
+				const cx1 = Math.floor(Math.max(ax, bx) / CELL_DEGREES);
+				for (let y = cy0; y <= cy1; y++) {
+					for (let x = cx0; x <= cx1; x++) {
+						const id = `${y}:${x}`;
+						if (!candidates.has(id) || gaps.has(id)) continue;
+						const south = y * CELL_DEGREES;
+						const west = x * CELL_DEGREES;
+						const north = south + CELL_DEGREES;
+						const east = west + CELL_DEGREES;
+						const clip = clipSegment(ax, ay, bx, by, west, south, east, north);
+						if (!clip) continue;
+						const [t0, t1] = clip;
+						const steps = Math.max(2, Math.ceil(((t1 - t0) * len) / SAMPLE_STEP) + 1);
+						for (let k = 0; k <= steps; k++) {
+							const t = t0 + ((t1 - t0) * k) / steps;
+							const px = ax + (bx - ax) * t;
+							const py = ay + (by - ay) * t;
+							const gap = [1, -1].some((side) => {
+								const qx = px + side * PROBE * nx;
+								const qy = py + side * PROBE * ny;
+								const inCell = qx > west && qx < east && qy > south && qy < north;
+								return inCell && !inUnion(qy, qx);
+							});
+							if (gap) {
+								gaps.add(id);
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for (const id of gaps) candidates.delete(id);
+	return candidates;
 }
 
 /** "all" or a base64 400-bit mask of the covered cells in one tile. */
