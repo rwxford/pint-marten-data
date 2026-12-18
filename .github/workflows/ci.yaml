@@ -43,7 +43,7 @@ jobs:
           node scripts/cli.ts site "$RUNNER_TEMP/site" "$RUNNER_TEMP/states/delaware"
           node scripts/check-site.ts "$RUNNER_TEMP/site"
 
-  # Report only: whether each state's fallback extract exists on openstreetmap.fr.
+  # Report only: whether the fallback extracts listed in osmfr.json still exist.
   fallback-sources:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -52,24 +52,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Show openstreetmap.fr's North America layout
-        run: |
-          for d in extracts/north-america/us-midwest extracts/north-america/us-northeast \
-            extracts/north-america/us-south extracts/north-america/us-west polygons/north-america \
-            polygons/north-america/us-west; do
-            echo "== https://download.openstreetmap.fr/$d/"
-            curl -sSL "https://download.openstreetmap.fr/$d/" \
-              | grep -o 'href="[^"?/][^"]*"' | sed 's/href=//; s/"//g' | grep -v -e '\.md5$' -e 'state\.txt$' -e '[^t]\.osm\.pbf$' | head -120 || true
-          done
-      - name: Check openstreetmap.fr has every state
+      - name: Check openstreetmap.fr has the fallback files in osmfr.json
         run: |
           missing=0
-          for s in $(node -e 'console.log(require("./states.json").join(" "))'); do
-            base="https://download.openstreetmap.fr/extracts/north-america/us/${s//-/_}"
-            for f in "$base-latest.osm.pbf" "$base.poly"; do
+          for p in $(node -e 'console.log(Object.values(require("./osmfr.json")).join(" "))'); do
+            for f in "extracts/north-america/$p-latest.osm.pbf" "polygons/north-america/$p.poly"; do
               # A one-byte ranged GET: some mirrors refuse HEAD.
-              if ! curl -sfL -r 0-0 -o /dev/null "$f"; then echo "missing: $f"; missing=$((missing + 1)); fi
+              if ! curl -sfL -r 0-0 -o /dev/null "https://download.openstreetmap.fr/$f"; then
+                echo "missing: $f"; missing=$((missing + 1))
+              fi
             done
           done
-          echo "missing files: $missing" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "openstreetmap.fr fallback files missing: $missing" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$missing" = 0 ]

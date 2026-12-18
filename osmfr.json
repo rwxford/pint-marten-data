@@ -1,0 +1,12 @@
+{
+	"california": "us-west/california",
+	"colorado": "us-west/colorado",
+	"florida": "us-south/florida",
+	"georgia": "us-south/georgia",
+	"illinois": "us-midwest/illinois",
+	"michigan": "us-midwest/michigan",
+	"new-york": "us-northeast/new-york",
+	"north-carolina": "us-south/north-carolina",
+	"texas": "us-south/texas",
+	"virginia": "us-south/virginia"
+}

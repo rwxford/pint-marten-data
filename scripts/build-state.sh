@@ -12,11 +12,13 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$work" "$out"
 
 # Geofabrik is the source. It refuses some runners' connections for long stretches (curl
-# exit 7), and transfers can stop part-way (exit 18), so each file is retried with backoff
-# and, if Geofabrik keeps refusing, fetched from openstreetmap.fr's copy of the same extract.
-# The polygon always comes from the same source as the extract it describes.
+# exit 7), and transfers can stop part-way (exit 18), so each file is retried with backoff.
+# For the states openstreetmap.fr also publishes (osmfr.json), its copy is the fallback; for
+# the rest, the job fails and the rerun workflow tries again on a fresh runner. The polygon
+# always comes from the same source as the extract it describes.
 geofabrik="${GEOFABRIK_BASE:-https://download.geofabrik.de/north-america/us}/$state"
-osmfr="${OSMFR_BASE:-https://download.openstreetmap.fr/extracts/north-america/us}/${state//-/_}"
+osmfr_path=$(node -e 'const m=require(process.argv[1]);process.stdout.write(m[process.argv[2]]??"")' "$here/../osmfr.json" "$state")
+osmfr_base="${OSMFR_BASE:-https://download.openstreetmap.fr}"
 
 fetch() { # url dest attempts
 	local url="$1" dest="$2" attempts="$3" wait_s="${RETRY_WAIT:-60}"
@@ -34,10 +36,12 @@ fetch() { # url dest attempts
 t0=$(date +%s)
 if fetch "$geofabrik-latest.osm.pbf" "$work/state.osm.pbf" 4 && fetch "$geofabrik.poly" "$out/region.poly" 3; then
 	source=geofabrik
-elif fetch "$osmfr-latest.osm.pbf" "$work/state.osm.pbf" 3 && fetch "$osmfr.poly" "$out/region.poly" 3; then
+elif [ -n "$osmfr_path" ] &&
+	fetch "$osmfr_base/extracts/north-america/$osmfr_path-latest.osm.pbf" "$work/state.osm.pbf" 3 &&
+	fetch "$osmfr_base/polygons/north-america/$osmfr_path.poly" "$out/region.poly" 3; then
 	source=openstreetmap.fr
 else
-	echo "could not download $state from Geofabrik or openstreetmap.fr" >&2
+	echo "could not download $state (Geofabrik${osmfr_path:+ or openstreetmap.fr})" >&2
 	exit 1
 fi
 t1=$(date +%s)
